@@ -1,5 +1,18 @@
 # A-tools Android
 
-The Android client is planned as a Kotlin/Jetpack Compose app with local audio playback, on-device basic WAV analysis, cloud API analysis, and automatic fallback. The cloud API contract is `POST /analyze` with multipart field `file`; see `../backend/README.md`.
+Native Kotlin/Jetpack Compose Android app source is in this folder.
 
-To create/build the native app, open the Android project in Android Studio with JDK 17 and Android SDK 35. The first app source package is maintained separately until the complete Gradle project and device testing are committed here. This directory is the Android integration guide, not an APK.
+## Features in this starter
+- Select an audio file from the device.
+- Play and pause selected audio locally.
+- Send audio to the configured A-tools HTTPS chord-analysis API.
+- Display the analysis JSON response.
+
+## Build
+Open the `android/` folder in Android Studio with JDK 17 and Android SDK 35, or use the GitHub Actions workflow at `.github/workflows/android-apk.yml`. See [BUILDING.md](BUILDING.md).
+
+The app is a starter build. It does not yet include synchronized chord timeline playback or complete offline decoding for compressed formats.
+
+---
+
+**Created by Atanu (kbatanu@yahoo.com)**
