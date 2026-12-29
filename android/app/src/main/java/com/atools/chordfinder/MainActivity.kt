@@ -1,6 +1,8 @@
 package com.atools.chordfinder
 
-import android.media.MediaPlayer
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -13,15 +15,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.DataOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.UUID
+import java.nio.ByteOrder
+import kotlin.math.*
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -33,31 +33,20 @@ class MainActivity : ComponentActivity() {
     private fun AToolsApp() {
         var selectedUri by remember { mutableStateOf<Uri?>(null) }
         var selectedName by remember { mutableStateOf("No audio selected") }
-        var endpoint by remember { mutableStateOf("https://YOUR-API-HOST/analyze") }
-        var status by remember { mutableStateOf("Choose an audio file to begin.") }
-        var response by remember { mutableStateOf("") }
+        var status by remember { mutableStateOf("Choose an audio file. Analysis runs on this phone.") }
+        var result by remember { mutableStateOf<AnalysisResult?>(null) }
         var busy by remember { mutableStateOf(false) }
-        var player by remember { mutableStateOf<MediaPlayer?>(null) }
-
-        val picker = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.OpenDocument()
-        ) { uri ->
+        val scope = rememberCoroutineScope()
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
                 selectedUri = uri
                 selectedName = uri.lastPathSegment ?: "Selected audio"
-                status = "Audio ready. You can play it or send it for analysis."
-                response = ""
+                result = null
+                status = "Audio ready. Tap Analyze offline."
             }
         }
-
-        DisposableEffect(Unit) {
-            onDispose { player?.release() }
-        }
-
         MaterialTheme(colorScheme = darkColorScheme(
-            primary = androidx.compose.ui.graphics.Color(0xFF39D6C5),
-            background = androidx.compose.ui.graphics.Color(0xFF0B1220),
-            surface = androidx.compose.ui.graphics.Color(0xFF152235)
+            primary = Color(0xFF39D6C5), background = Color(0xFF0B1220), surface = Color(0xFF152235)
         )) {
             Surface(Modifier.fillMaxSize()) {
                 Column(
@@ -65,113 +54,263 @@ class MainActivity : ComponentActivity() {
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text("A-tools", style = MaterialTheme.typography.headlineLarge)
-                    Text("CHORD FINDER", style = MaterialTheme.typography.titleMedium,
+                    Text("OFFLINE CHORD FINDER", style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary)
-                    Text("Find the chords in your music.")
-
-                    Button(onClick = { picker.launch(arrayOf("audio/*")) },
-                        modifier = Modifier.fillMaxWidth()) {
+                    Text("Detect musical key and chord progression directly on your device. No API. No upload. No internet.")
+                    Button(onClick = { picker.launch(arrayOf("audio/*")) }, modifier = Modifier.fillMaxWidth()) {
                         Text("Choose audio file")
                     }
                     Text(selectedName, style = MaterialTheme.typography.bodyMedium)
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            enabled = selectedUri != null,
-                            onClick = {
-                                try {
-                                    player?.release()
-                                    player = MediaPlayer().apply {
-                                        setDataSource(this@MainActivity, selectedUri!!)
-                                        prepare()
-                                        start()
-                                    }
-                                    status = "Playing audio…"
-                                } catch (e: Exception) {
-                                    status = "Could not play this file: ${e.message}"
-                                }
-                            }
-                        ) { Text("Play") }
-                        OutlinedButton(
-                            enabled = player != null,
-                            onClick = { player?.pause(); status = "Playback paused." }
-                        ) { Text("Pause") }
-                    }
-
-                    HorizontalDivider()
-                    Text("Cloud analysis", style = MaterialTheme.typography.titleLarge)
-                    OutlinedTextField(
-                        value = endpoint,
-                        onValueChange = { endpoint = it },
-                        label = { Text("Analysis API URL") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true
-                    )
                     Button(
-                        enabled = selectedUri != null && !busy && endpoint.startsWith("https://"),
+                        enabled = selectedUri != null && !busy,
                         onClick = {
                             busy = true
-                            status = "Uploading audio for analysis…"
-                            response = ""
-                            lifecycleScope.launch {
-                                val result = withContext(Dispatchers.IO) {
-                                    uploadAudio(selectedUri!!, endpoint)
-                                }
-                                response = result
-                                status = if (result.startsWith("Error:")) "Analysis failed." else "Server response received."
-                                busy = false
+                            result = null
+                            status = "Decoding and analyzing audio on this device…"
+                            scope.launch {
+                                try {
+                                    val analyzed = withContext(Dispatchers.IO) {
+                                        OfflineChordAnalyzer.analyze(this@MainActivity, selectedUri!!)
+                                    }
+                                    result = analyzed
+                                    status = "Offline analysis complete."
+                                } catch (e: Exception) {
+                                    status = "Could not analyze this file: ${e.message ?: "unsupported audio"}"
+                                } finally { busy = false }
                             }
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         if (busy) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        else Text("Analyze chords")
+                        else Text("Analyze chords offline")
                     }
                     Text(status, style = MaterialTheme.typography.bodyMedium)
-                    if (response.isNotBlank()) {
-                        Text("Analysis result", style = MaterialTheme.typography.titleMedium)
-                        Text(response)
+                    result?.let { r ->
+                        HorizontalDivider()
+                        Text("DETECTED KEY", color = MaterialTheme.colorScheme.primary)
+                        Text(r.key, style = MaterialTheme.typography.headlineMedium)
+                        Text("CHORD PROGRESSION", color = MaterialTheme.colorScheme.primary)
+                        r.chords.forEach { chord ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(chord.name, style = MaterialTheme.typography.titleMedium)
+                                Text(formatTime(chord.seconds), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                        Text("Estimates are based on audio spectrum and may be less reliable with dense mixes, distortion, or unusual voicings.",
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Text("Created by Atanu (kbatanu@yahoo.com)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    Text(
-                        "Hybrid mode: audio playback is on-device; chord detection uses your configured HTTPS API.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Spacer(Modifier.height(8.dp))
+                    Text("Created by Atanu (kbatanu@yahoo.com)", style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary)
+                    Text("100% on-device processing • Audio never leaves your phone",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
     }
 
-    private fun uploadAudio(uri: Uri, endpoint: String): String {
-        var connection: HttpURLConnection? = null
-        return try {
-            connection = URL(endpoint).openConnection() as HttpURLConnection
-            val boundary = "Atools-${UUID.randomUUID()}"
-            connection.requestMethod = "POST"
-            connection.connectTimeout = 20000
-            connection.readTimeout = 60000
-            connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
-            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                ?: return "Error: Cannot read selected audio."
-            connection.outputStream.use { raw ->
-                DataOutputStream(raw).use { out ->
-                    out.writeBytes("--$boundary\r\n")
-                    out.writeBytes("Content-Disposition: form-data; name=\"file\"; filename=\"audio-upload\"\r\n")
-                    out.writeBytes("Content-Type: application/octet-stream\r\n\r\n")
-                    out.write(bytes)
-                    out.writeBytes("\r\n--$boundary--\r\n")
+    private fun formatTime(seconds: Double): String {
+        val s = seconds.toInt()
+        return "%d:%02d".format(s / 60, s % 60)
+    }
+}
+
+private data class ChordPoint(val name: String, val seconds: Double)
+private data class AnalysisResult(val key: String, val chords: List<ChordPoint>)
+
+private object OfflineChordAnalyzer {
+    private const val TARGET_RATE = 22050
+    private const val FFT_SIZE = 4096
+    private val notes = arrayOf("C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B")
+    private val major = intArrayOf(0,4,7)
+    private val minor = intArrayOf(0,3,7)
+    private val templates = (0..11).flatMap { root ->
+        listOf(
+            Triple(notes[root], major.map { (root + it) % 12 }, "maj"),
+            Triple(notes[root] + "m", minor.map { (root + it) % 12 }, "min")
+        )
+    }
+
+    fun analyze(context: android.content.Context, uri: Uri): AnalysisResult {
+        val decoded = decode(context, uri)
+        require(decoded.samples.size > TARGET_RATE) { "Audio is too short or could not be decoded." }
+        val mono = resample(decoded.samples.toFloatArray(), decoded.rate, TARGET_RATE)
+        val hop = 2048
+        val frames = mutableListOf<Pair<Double, String>>()
+        var offset = 0
+        while (offset + FFT_SIZE <= mono.size) {
+            val spectrum = fftMagnitudes(mono, offset)
+            val chroma = DoubleArray(12)
+            for (bin in 1 until spectrum.size) {
+                val hz = bin.toDouble() * TARGET_RATE / FFT_SIZE
+                if (hz < 55.0 || hz > 2000.0) continue
+                val midi = (69.0 + 12.0 * ln(hz / 440.0) / ln(2.0)).roundToInt()
+                val pc = ((midi % 12) + 12) % 12
+                chroma[pc] += spectrum[bin]
+            }
+            val norm = sqrt(chroma.sumOf { it * it })
+            if (norm > 1e-9) for (i in chroma.indices) chroma[i] /= norm
+            val best = templates.maxByOrNull { t -> t.second.sumOf { chroma[it] } }!!
+            val confidence = best.second.sumOf { chroma[it] }
+            val name = if (confidence < 0.75) "N.C." else best.first
+            frames.add((offset.toDouble() / TARGET_RATE) to name)
+            offset += hop
+        }
+        require(frames.isNotEmpty()) { "No usable audio frames found." }
+        val counts = DoubleArray(12)
+        frames.forEach { (_, chord) ->
+            val root = notes.indexOf(chord.removeSuffix("m"))
+            if (root >= 0) counts[root] += 1.0
+        }
+        val keyProfilesMajor = doubleArrayOf(6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88)
+        val keyProfilesMinor = doubleArrayOf(6.33,2.68,3.52,5.38,2.60,3.53,2.54,4.75,3.98,2.69,3.34,3.17)
+        var bestKey = "Unknown"
+        var bestScore = Double.NEGATIVE_INFINITY
+        for (root in 0..11) {
+            for ((mode, profile) in listOf("major" to keyProfilesMajor, "minor" to keyProfilesMinor)) {
+                val score = (0..11).sumOf { i -> counts[(i + root) % 12] * profile[i] }
+                if (score > bestScore) { bestScore = score; bestKey = "${notes[root]} $mode" }
+            }
+        }
+        val merged = mutableListOf<ChordPoint>()
+        var last = frames.first().second
+        var start = frames.first().first
+        for (i in 1 until frames.size) {
+            val current = frames[i].second
+            if (current != last) {
+                if (last != "N.C." && frames[i].first - start >= 0.45) merged.add(ChordPoint(last, start))
+                last = current
+                start = frames[i].first
+            }
+        }
+        if (last != "N.C." && frames.last().first - start >= 0.45) merged.add(ChordPoint(last, start))
+        return AnalysisResult(bestKey, merged.take(250))
+    }
+
+    private data class Decoded(val samples: List<Float>, val rate: Int)
+
+    private fun decode(context: android.content.Context, uri: Uri): Decoded {
+        val extractor = MediaExtractor()
+        extractor.setDataSource(context, uri, null)
+        var track = -1
+        var format: MediaFormat? = null
+        for (i in 0 until extractor.trackCount) {
+            val f = extractor.getTrackFormat(i)
+            if (f.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) { track = i; format = f; break }
+        }
+        require(track >= 0 && format != null) { "No audio track found." }
+        extractor.selectTrack(track)
+        val mime = format!!.getString(MediaFormat.KEY_MIME)!!
+        val codec = MediaCodec.createDecoderByType(mime)
+        codec.configure(format, null, null, 0)
+        codec.start()
+        val samples = ArrayList<Float>()
+        var outputRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        var outputChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        var inputDone = false
+        var outputDone = false
+        val info = MediaCodec.BufferInfo()
+        try {
+            while (!outputDone) {
+                if (!inputDone) {
+                    val inputIndex = codec.dequeueInputBuffer(10000)
+                    if (inputIndex >= 0) {
+                        val input = codec.getInputBuffer(inputIndex)!!
+                        val size = extractor.readSampleData(input, 0)
+                        if (size < 0) {
+                            codec.queueInputBuffer(inputIndex, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            inputDone = true
+                        } else {
+                            codec.queueInputBuffer(inputIndex, 0, size, extractor.sampleTime, 0)
+                            extractor.advance()
+                        }
+                    }
+                }
+                when (val outputIndex = codec.dequeueOutputBuffer(info, 10000)) {
+                    MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        val out = codec.outputFormat
+                        outputRate = out.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                        outputChannels = out.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    }
+                    MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+                    else -> if (outputIndex >= 0) {
+                        val buffer = codec.getOutputBuffer(outputIndex)!!
+                        if (info.size > 0) {
+                            buffer.position(info.offset); buffer.limit(info.offset + info.size)
+                            val pcm = buffer.slice().order(ByteOrder.LITTLE_ENDIAN)
+                            val encoding = if (codec.outputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING))
+                                codec.outputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) else 2
+                            if (encoding == 4) {
+                                while (pcm.remaining() >= 4 * outputChannels) {
+                                    var sum = 0.0
+                                    repeat(outputChannels) { sum += pcm.float.toDouble() }
+                                    samples.add((sum / outputChannels).toFloat())
+                                }
+                            } else {
+                                while (pcm.remaining() >= 2 * outputChannels) {
+                                    var sum = 0.0
+                                    repeat(outputChannels) { sum += pcm.short.toDouble() / 32768.0 }
+                                    samples.add((sum / outputChannels).toFloat())
+                                }
+                            }
+                        }
+                        outputDone = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        codec.releaseOutputBuffer(outputIndex, false)
+                    }
                 }
             }
-            val code = connection.responseCode
-            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.bufferedReader()?.use { it.readText() } ?: "No response body."
-            if (code in 200..299) body else "Error: HTTP $code\n$body"
-        } catch (e: Exception) {
-            "Error: ${e.message ?: "Network request failed"}"
         } finally {
-            connection?.disconnect()
+            codec.stop(); codec.release(); extractor.release()
         }
+        return Decoded(samples, outputRate)
+    }
+
+    private fun resample(input: FloatArray, sourceRate: Int, targetRate: Int): FloatArray {
+        if (sourceRate == targetRate) return input
+        val outSize = (input.size.toLong() * targetRate / sourceRate).toInt()
+        return FloatArray(outSize) { i ->
+            val position = i.toDouble() * sourceRate / targetRate
+            val left = position.toInt().coerceIn(0, input.lastIndex)
+            val right = (left + 1).coerceAtMost(input.lastIndex)
+            val fraction = position - left
+            (input[left] * (1.0 - fraction) + input[right] * fraction).toFloat()
+        }
+    }
+
+    private fun fftMagnitudes(samples: FloatArray, offset: Int): DoubleArray {
+        val re = DoubleArray(FFT_SIZE)
+        val im = DoubleArray(FFT_SIZE)
+        for (i in 0 until FFT_SIZE) {
+            val window = 0.5 - 0.5 * cos(2.0 * PI * i / (FFT_SIZE - 1))
+            re[i] = samples[offset + i] * window
+        }
+        var j = 0
+        for (i in 1 until FFT_SIZE) {
+            var bit = FFT_SIZE shr 1
+            while (j and bit != 0) { j = j xor bit; bit = bit shr 1 }
+            j = j xor bit
+            if (i < j) { val t = re[i]; re[i] = re[j]; re[j] = t }
+        }
+        var len = 2
+        while (len <= FFT_SIZE) {
+            val angle = -2.0 * PI / len
+            val wLenR = cos(angle); val wLenI = sin(angle)
+            var start = 0
+            while (start < FFT_SIZE) {
+                var wr = 1.0; var wi = 0.0
+                for (k in 0 until len / 2) {
+                    val uR = re[start + k]; val uI = im[start + k]
+                    val vR = re[start + k + len / 2] * wr - im[start + k + len / 2] * wi
+                    val vI = re[start + k + len / 2] * wi + im[start + k + len / 2] * wr
+                    re[start + k] = uR + vR; im[start + k] = uI + vI
+                    re[start + k + len / 2] = uR - vR; im[start + k + len / 2] = uI - vI
+                    val nextWr = wr * wLenR - wi * wLenI
+                    wi = wr * wLenI + wi * wLenR; wr = nextWr
+                }
+                start += len
+            }
+            len = len shl 1
+        }
+        return DoubleArray(FFT_SIZE / 2) { i -> hypot(re[i], im[i]) }
     }
 }
