@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(player, prepared, playing) {
             while (player != null && prepared && playing) {
                 try { positionMs = player?.currentPosition ?: positionMs } catch (_: Exception) {}
-                kotlinx.coroutines.delay(250)
+                kotlinx.coroutines.delay(40)
             }
         }
 
@@ -299,7 +299,7 @@ private object OfflineChordAnalyzer {
             val best = templates.maxByOrNull { t -> t.second.sumOf { chroma[it] } }!!
             val confidence = best.second.sumOf { chroma[it] }
             val name = if (confidence < 0.75) "N.C." else best.first
-            frames.add((offset.toDouble() / TARGET_RATE) to name)
+            frames.add(((offset + FFT_SIZE / 2).toDouble() / TARGET_RATE) to name)
             offset += hop
         }
         require(frames.isNotEmpty()) { "No usable audio frames found." }
@@ -321,12 +321,12 @@ private object OfflineChordAnalyzer {
         // Smooth short-lived frame-to-frame changes before creating chord events.
         val rawLabels = frames.map { it.second }
         val smoothed = rawLabels.indices.map { index ->
-            val from = (index - 3).coerceAtLeast(0)
-            val to = (index + 3).coerceAtMost(rawLabels.lastIndex)
+            val from = (index - 2).coerceAtLeast(0)
+            val to = (index + 2).coerceAtMost(rawLabels.lastIndex)
             val window = rawLabels.subList(from, to + 1).filter { it != "N.C." }
             if (window.isEmpty()) "N.C." else {
                 val mostCommon = window.groupingBy { it }.eachCount().maxByOrNull { it.value }!!
-                if (mostCommon.value >= 4) mostCommon.key else rawLabels[index]
+                if (mostCommon.value >= 3) mostCommon.key else rawLabels[index]
             }
         }.toMutableList()
 
@@ -337,7 +337,7 @@ private object OfflineChordAnalyzer {
                 val gapStart = i
                 while (i < smoothed.size && smoothed[i] == "N.C.") i++
                 val gapLength = i - gapStart
-                if (gapLength <= 4 && gapStart > 0 && i < smoothed.size &&
+                if (gapLength <= 2 && gapStart > 0 && i < smoothed.size &&
                     smoothed[gapStart - 1] == smoothed[i]) {
                     for (j in gapStart until i) smoothed[j] = smoothed[gapStart - 1]
                 }
@@ -351,13 +351,13 @@ private object OfflineChordAnalyzer {
             val current = smoothed[index]
             if (current != last) {
                 val duration = frames[index].first - start
-                if (last != "N.C." && duration >= 0.75) merged.add(ChordPoint(last, start))
+                if (last != "N.C." && duration >= 0.45) merged.add(ChordPoint(last, start))
                 last = current
                 start = frames[index].first
             }
         }
         val finalDuration = frames.last().first - start + FFT_SIZE.toDouble() / TARGET_RATE
-        if (last != "N.C." && finalDuration >= 0.75) merged.add(ChordPoint(last, start))
+        if (last != "N.C." && finalDuration >= 0.45) merged.add(ChordPoint(last, start))
         return AnalysisResult(bestKey, merged.take(250))
     }
 
