@@ -220,10 +220,10 @@ private object OfflineChordAnalyzer {
         val codec = MediaCodec.createDecoderByType(mime)
         codec.configure(format, null, null, 0)
         codec.start()
-        val samples = FloatArrayBuilder()
-        val maxSamples = outputRate.toLong() * 300L
         var outputRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         var outputChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        val samples = FloatArrayBuilder()
+        val maxSamples = outputRate.toLong() * 300L
         var inputDone = false
         var outputDone = false
         val info = MediaCodec.BufferInfo()
