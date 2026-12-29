@@ -132,6 +132,7 @@ class MainActivity : ComponentActivity() {
                         Text("Analysis result", style = MaterialTheme.typography.titleMedium)
                         Text(response)
                     }
+                    Text("Created by Atanu (kbatanu@yahoo.com)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     Text(
                         "Hybrid mode: audio playback is on-device; chord detection uses your configured HTTPS API.",
                         style = MaterialTheme.typography.bodySmall,
