@@ -12,3 +12,4 @@ The cloud analyzer is a chroma/template-matching baseline, not a trained transcr
 
 ## Privacy
 Cloud analysis uploads selected audio to the A-tools server. Use HTTPS, enforce upload limits and rate limits, and keep provider credentials on the server. Offline analysis should not transmit audio. YouTube processing must use a compliant provider/API flow and respect platform terms and content rights.
+\n\n---\n\n**Created by Atanu (kbatanu@yahoo.com)**\n
