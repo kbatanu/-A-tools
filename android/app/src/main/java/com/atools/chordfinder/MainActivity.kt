@@ -266,7 +266,7 @@ private class FloatArrayBuilder {
 
 private object OfflineChordAnalyzer {
     private const val TARGET_RATE = 22050
-    private const val FFT_SIZE = 4096
+    private const val FFT_SIZE = 2048
     private val notes = arrayOf("C","Db","D","Eb","E","F","Gb","G","Ab","A","Bb","B")
     private val major = intArrayOf(0,4,7)
     private val minor = intArrayOf(0,3,7)
@@ -281,7 +281,7 @@ private object OfflineChordAnalyzer {
         val decoded = decode(context, uri)
         require(decoded.samples.size > TARGET_RATE) { "Audio is too short or could not be decoded." }
         val mono = resample(decoded.samples, decoded.rate, TARGET_RATE)
-        val hop = 2048
+        val hop = 512
         val frames = mutableListOf<Pair<Double, String>>()
         var offset = 0
         while (offset + FFT_SIZE <= mono.size) {
@@ -321,12 +321,12 @@ private object OfflineChordAnalyzer {
         // Smooth short-lived frame-to-frame changes before creating chord events.
         val rawLabels = frames.map { it.second }
         val smoothed = rawLabels.indices.map { index ->
-            val from = (index - 2).coerceAtLeast(0)
-            val to = (index + 2).coerceAtMost(rawLabels.lastIndex)
+            val from = (index - 1).coerceAtLeast(0)
+            val to = (index + 1).coerceAtMost(rawLabels.lastIndex)
             val window = rawLabels.subList(from, to + 1).filter { it != "N.C." }
             if (window.isEmpty()) "N.C." else {
                 val mostCommon = window.groupingBy { it }.eachCount().maxByOrNull { it.value }!!
-                if (mostCommon.value >= 3) mostCommon.key else rawLabels[index]
+                if (mostCommon.value >= 2) mostCommon.key else rawLabels[index]
             }
         }.toMutableList()
 
@@ -337,7 +337,7 @@ private object OfflineChordAnalyzer {
                 val gapStart = i
                 while (i < smoothed.size && smoothed[i] == "N.C.") i++
                 val gapLength = i - gapStart
-                if (gapLength <= 2 && gapStart > 0 && i < smoothed.size &&
+                if (gapLength <= 1 && gapStart > 0 && i < smoothed.size &&
                     smoothed[gapStart - 1] == smoothed[i]) {
                     for (j in gapStart until i) smoothed[j] = smoothed[gapStart - 1]
                 }
@@ -351,13 +351,13 @@ private object OfflineChordAnalyzer {
             val current = smoothed[index]
             if (current != last) {
                 val duration = frames[index].first - start
-                if (last != "N.C." && duration >= 0.45) merged.add(ChordPoint(last, start))
+                if (last != "N.C." && duration >= 0.22) merged.add(ChordPoint(last, start))
                 last = current
                 start = frames[index].first
             }
         }
         val finalDuration = frames.last().first - start + FFT_SIZE.toDouble() / TARGET_RATE
-        if (last != "N.C." && finalDuration >= 0.45) merged.add(ChordPoint(last, start))
+        if (last != "N.C." && finalDuration >= 0.22) merged.add(ChordPoint(last, start))
         return AnalysisResult(bestKey, merged.take(250))
     }
 
