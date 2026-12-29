@@ -118,6 +118,22 @@ class MainActivity : ComponentActivity() {
 private data class ChordPoint(val name: String, val seconds: Double)
 private data class AnalysisResult(val key: String, val chords: List<ChordPoint>)
 
+private class FloatArrayBuilder {
+    private var data = FloatArray(16_384)
+    var size: Long = 0
+        private set
+
+    fun add(value: Float) {
+        if (size >= Int.MAX_VALUE) return
+        val index = size.toInt()
+        if (index == data.size) data = data.copyOf((data.size * 2).coerceAtMost(Int.MAX_VALUE - 8))
+        data[index] = value
+        size++
+    }
+
+    fun toArray(): FloatArray = data.copyOf(size.toInt())
+}
+
 private object OfflineChordAnalyzer {
     private const val TARGET_RATE = 22050
     private const val FFT_SIZE = 4096
@@ -134,7 +150,7 @@ private object OfflineChordAnalyzer {
     fun analyze(context: android.content.Context, uri: Uri): AnalysisResult {
         val decoded = decode(context, uri)
         require(decoded.samples.size > TARGET_RATE) { "Audio is too short or could not be decoded." }
-        val mono = resample(decoded.samples.toFloatArray(), decoded.rate, TARGET_RATE)
+        val mono = resample(decoded.samples, decoded.rate, TARGET_RATE)
         val hop = 2048
         val frames = mutableListOf<Pair<Double, String>>()
         var offset = 0
@@ -187,7 +203,7 @@ private object OfflineChordAnalyzer {
         return AnalysisResult(bestKey, merged.take(250))
     }
 
-    private data class Decoded(val samples: List<Float>, val rate: Int)
+    private data class Decoded(val samples: FloatArray, val rate: Int)
 
     private fun decode(context: android.content.Context, uri: Uri): Decoded {
         val extractor = MediaExtractor()
@@ -204,7 +220,8 @@ private object OfflineChordAnalyzer {
         val codec = MediaCodec.createDecoderByType(mime)
         codec.configure(format, null, null, 0)
         codec.start()
-        val samples = ArrayList<Float>()
+        val samples = FloatArrayBuilder()
+        val maxSamples = outputRate.toLong() * 300L
         var outputRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         var outputChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
         var inputDone = false
@@ -241,20 +258,20 @@ private object OfflineChordAnalyzer {
                             val encoding = if (codec.outputFormat.containsKey(MediaFormat.KEY_PCM_ENCODING))
                                 codec.outputFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) else 2
                             if (encoding == 4) {
-                                while (pcm.remaining() >= 4 * outputChannels) {
+                                while (pcm.remaining() >= 4 * outputChannels && samples.size < maxSamples) {
                                     var sum = 0.0
                                     repeat(outputChannels) { sum += pcm.float.toDouble() }
                                     samples.add((sum / outputChannels).toFloat())
                                 }
                             } else {
-                                while (pcm.remaining() >= 2 * outputChannels) {
+                                while (pcm.remaining() >= 2 * outputChannels && samples.size < maxSamples) {
                                     var sum = 0.0
                                     repeat(outputChannels) { sum += pcm.short.toDouble() / 32768.0 }
                                     samples.add((sum / outputChannels).toFloat())
                                 }
                             }
                         }
-                        outputDone = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
+                        outputDone = (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) || samples.size >= maxSamples
                         codec.releaseOutputBuffer(outputIndex, false)
                     }
                 }
@@ -262,7 +279,8 @@ private object OfflineChordAnalyzer {
         } finally {
             codec.stop(); codec.release(); extractor.release()
         }
-        return Decoded(samples, outputRate)
+        require(samples.size > TARGET_RATE) { "No audio samples could be decoded." }
+        return Decoded(samples.toArray(), outputRate)
     }
 
     private fun resample(input: FloatArray, sourceRate: Int, targetRate: Int): FloatArray {
