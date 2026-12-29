@@ -137,7 +137,7 @@ private class FloatArrayBuilder {
 private object OfflineChordAnalyzer {
     private const val TARGET_RATE = 22050
     private const val FFT_SIZE = 4096
-    private val notes = arrayOf("C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B")
+    private val notes = arrayOf("C","Db","D","Eb","E","F","Gb","G","Ab","A","Bb","B")
     private val major = intArrayOf(0,4,7)
     private val minor = intArrayOf(0,3,7)
     private val templates = (0..11).flatMap { root ->
@@ -188,18 +188,46 @@ private object OfflineChordAnalyzer {
                 if (score > bestScore) { bestScore = score; bestKey = "${notes[root]} $mode" }
             }
         }
+        // Smooth short-lived frame-to-frame changes before creating chord events.
+        val rawLabels = frames.map { it.second }
+        val smoothed = rawLabels.indices.map { index ->
+            val from = (index - 3).coerceAtLeast(0)
+            val to = (index + 3).coerceAtMost(rawLabels.lastIndex)
+            val window = rawLabels.subList(from, to + 1).filter { it != "N.C." }
+            if (window.isEmpty()) "N.C." else {
+                val mostCommon = window.groupingBy { it }.eachCount().maxByOrNull { it.value }!!
+                if (mostCommon.value >= 4) mostCommon.key else rawLabels[index]
+            }
+        }.toMutableList()
+
+        // Bridge brief dropouts when the same chord is detected on both sides.
+        var i = 1
+        while (i < smoothed.lastIndex) {
+            if (smoothed[i] == "N.C.") {
+                val gapStart = i
+                while (i < smoothed.size && smoothed[i] == "N.C.") i++
+                val gapLength = i - gapStart
+                if (gapLength <= 4 && gapStart > 0 && i < smoothed.size &&
+                    smoothed[gapStart - 1] == smoothed[i]) {
+                    for (j in gapStart until i) smoothed[j] = smoothed[gapStart - 1]
+                }
+            } else i++
+        }
+
         val merged = mutableListOf<ChordPoint>()
-        var last = frames.first().second
+        var last = smoothed.first()
         var start = frames.first().first
-        for (i in 1 until frames.size) {
-            val current = frames[i].second
+        for (index in 1 until smoothed.size) {
+            val current = smoothed[index]
             if (current != last) {
-                if (last != "N.C." && frames[i].first - start >= 0.45) merged.add(ChordPoint(last, start))
+                val duration = frames[index].first - start
+                if (last != "N.C." && duration >= 0.75) merged.add(ChordPoint(last, start))
                 last = current
-                start = frames[i].first
+                start = frames[index].first
             }
         }
-        if (last != "N.C." && frames.last().first - start >= 0.45) merged.add(ChordPoint(last, start))
+        val finalDuration = frames.last().first - start + FFT_SIZE.toDouble() / TARGET_RATE
+        if (last != "N.C." && finalDuration >= 0.75) merged.add(ChordPoint(last, start))
         return AnalysisResult(bestKey, merged.take(250))
     }
 
