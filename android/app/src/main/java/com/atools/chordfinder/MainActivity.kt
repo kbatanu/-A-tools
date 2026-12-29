@@ -36,17 +36,50 @@ class MainActivity : ComponentActivity() {
         var status by remember { mutableStateOf("Choose an audio file. Analysis runs on this phone.") }
         var result by remember { mutableStateOf<AnalysisResult?>(null) }
         var busy by remember { mutableStateOf(false) }
+        var transpose by remember { mutableIntStateOf(0) }
+        var player by remember { mutableStateOf<android.media.MediaPlayer?>(null) }
+        var prepared by remember { mutableStateOf(false) }
+        var playing by remember { mutableStateOf(false) }
+        var durationMs by remember { mutableIntStateOf(0) }
+        var positionMs by remember { mutableIntStateOf(0) }
         val scope = rememberCoroutineScope()
+
+        DisposableEffect(player) {
+            val active = player
+            onDispose { try { active?.release() } catch (_: Exception) {} }
+        }
+
+        LaunchedEffect(player, prepared, playing) {
+            while (player != null && prepared && playing) {
+                try { positionMs = player?.currentPosition ?: positionMs } catch (_: Exception) {}
+                kotlinx.coroutines.delay(250)
+            }
+        }
+
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
+                player?.let { try { it.stop() } catch (_: Exception) {} }
+                player = null
+                prepared = false
+                playing = false
+                durationMs = 0
+                positionMs = 0
                 selectedUri = uri
                 selectedName = uri.lastPathSegment ?: "Selected audio"
                 result = null
+                transpose = 0
                 status = "Audio ready. Tap Analyze offline."
             }
         }
+
+        val currentChord = result?.chords?.lastOrNull { it.seconds <= positionMs / 1000.0 }
+            ?: result?.chords?.firstOrNull()
+        val currentIndex = currentChord?.let { result?.chords?.indexOf(it) } ?: -1
+        val nextChord = if (currentIndex >= 0) result?.chords?.getOrNull(currentIndex + 1) else null
+        val displayChord: (String) -> String = { transposeChord(it, transpose) }
+
         MaterialTheme(colorScheme = darkColorScheme(
-            primary = Color(0xFF39D6C5), background = Color(0xFF0B1220), surface = Color(0xFF152235)
+            primary = Color(0xFF83DCCF), background = Color(0xFF0B1218), surface = Color(0xFF111D24)
         )) {
             Surface(Modifier.fillMaxSize()) {
                 Column(
@@ -54,9 +87,9 @@ class MainActivity : ComponentActivity() {
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text("A-tools", style = MaterialTheme.typography.headlineLarge)
-                    Text("OFFLINE CHORD FINDER", style = MaterialTheme.typography.titleMedium,
+                    Text("OFFLINE CHORD PLAYER", style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary)
-                    Text("Detect musical key and chord progression directly on your device. No API. No upload. No internet.")
+                    Text("Play audio with synchronized chord names. No instruments, API, upload or internet.")
                     Button(onClick = { picker.launch(arrayOf("audio/*")) }, modifier = Modifier.fillMaxWidth()) {
                         Text("Choose audio file")
                     }
@@ -66,14 +99,14 @@ class MainActivity : ComponentActivity() {
                         onClick = {
                             busy = true
                             result = null
-                            status = "Decoding and analyzing audio on this device…"
+                            status = "Analyzing chords on this device…"
                             scope.launch {
                                 try {
-                                    val analyzed = withContext(Dispatchers.IO) {
+                                    val analyzed = withContext(Dispatchers.Default) {
                                         OfflineChordAnalyzer.analyze(this@MainActivity, selectedUri!!)
                                     }
                                     result = analyzed
-                                    status = "Offline analysis complete."
+                                    status = "Offline analysis complete. Press Play to follow the chords."
                                 } catch (e: Exception) {
                                     status = "Could not analyze this file: ${e.message ?: "unsupported audio"}"
                                 } finally { busy = false }
@@ -85,20 +118,100 @@ class MainActivity : ComponentActivity() {
                         else Text("Analyze chords offline")
                     }
                     Text(status, style = MaterialTheme.typography.bodyMedium)
-                    result?.let { r ->
+
+                    if (result != null) {
                         HorizontalDivider()
                         Text("DETECTED KEY", color = MaterialTheme.colorScheme.primary)
-                        Text(r.key, style = MaterialTheme.typography.headlineMedium)
-                        Text("CHORD PROGRESSION", color = MaterialTheme.colorScheme.primary)
-                        r.chords.forEach { chord ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(chord.name, style = MaterialTheme.typography.titleMedium)
-                                Text(formatTime(chord.seconds), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(transposeKey(result!!.key, transpose), style = MaterialTheme.typography.headlineMedium)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("TRANSPOSE", color = MaterialTheme.colorScheme.primary)
+                            Text(if (transpose > 0) "+$transpose semitones" else "$transpose semitones")
+                        }
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(onClick = { transpose = (transpose - 1).coerceAtLeast(-11) }, modifier = Modifier.weight(1f)) { Text("−") }
+                            OutlinedButton(onClick = { transpose = 0 }, modifier = Modifier.weight(1f)) { Text("Reset") }
+                            OutlinedButton(onClick = { transpose = (transpose + 1).coerceAtMost(11) }, modifier = Modifier.weight(1f)) { Text("+") }
+                        }
+
+                        Card(Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = Color(0xFF152832))) {
+                            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text("NOW PLAYING", color = MaterialTheme.colorScheme.primary)
+                                Text(currentChord?.let { displayChord(it.name) } ?: "—",
+                                    style = MaterialTheme.typography.displayLarge)
+                                Text("NEXT: ${nextChord?.let { displayChord(it.name) } ?: "—"}",
+                                    style = MaterialTheme.typography.titleMedium)
+                                Text("CHORDS ONLY • NO INSTRUMENT TRACKS",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
-                        Text("Estimates are based on audio spectrum and may be less reliable with dense mixes, distortion, or unusual voicings.",
+
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(
+                                enabled = selectedUri != null,
+                                onClick = {
+                                    try {
+                                        if (player == null) {
+                                            val mp = android.media.MediaPlayer()
+                                            mp.setDataSource(this@MainActivity, selectedUri!!)
+                                            mp.setOnPreparedListener { ready ->
+                                                durationMs = ready.duration.coerceAtLeast(0)
+                                                prepared = true
+                                                ready.start()
+                                                playing = true
+                                            }
+                                            mp.setOnCompletionListener {
+                                                playing = false
+                                                positionMs = durationMs
+                                            }
+                                            player = mp
+                                            mp.prepareAsync()
+                                        } else if (prepared) {
+                                            if (playing) { player?.pause(); playing = false }
+                                            else { player?.start(); playing = true }
+                                        }
+                                    } catch (e: Exception) {
+                                        status = "Playback error: ${e.message ?: "unable to play audio"}"
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text(if (playing) "Pause" else if (prepared) "Play" else "Play audio") }
+                            OutlinedButton(
+                                enabled = prepared,
+                                onClick = { player?.seekTo(0); positionMs = 0; if (!playing) { player?.start(); playing = true } }
+                            ) { Text("Restart") }
+                        }
+                        if (prepared) {
+                            Slider(
+                                value = positionMs.toFloat().coerceIn(0f, durationMs.coerceAtLeast(1).toFloat()),
+                                onValueChange = { positionMs = it.toInt() },
+                                onValueChangeFinished = { player?.seekTo(positionMs) },
+                                valueRange = 0f..durationMs.coerceAtLeast(1).toFloat()
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(formatTime(positionMs / 1000.0))
+                                Text(formatTime(durationMs / 1000.0))
+                            }
+                        }
+
+                        Text("CHORD TIMELINE", color = MaterialTheme.colorScheme.primary)
+                        result!!.chords.forEachIndexed { index, chord ->
+                            val active = index == currentIndex
+                            Row(
+                                Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(displayChord(chord.name),
+                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    style = if (active) MaterialTheme.typography.titleLarge else MaterialTheme.typography.bodyLarge)
+                                Text(formatTime(chord.seconds), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (active) LinearProgressIndicator(Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.primary)
+                        }
+                        Text("Transpose changes displayed chord names only. Original audio pitch is unchanged.",
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+
                     Spacer(Modifier.height(8.dp))
                     Text("Created by Atanu (kbatanu@yahoo.com)", style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary)
@@ -113,6 +226,23 @@ class MainActivity : ComponentActivity() {
         val s = seconds.toInt()
         return "%d:%02d".format(s / 60, s % 60)
     }
+}
+
+private fun transposeChord(chord: String, semitones: Int): String {
+    if (chord == "N.C." || chord == "—") return chord
+    val names = arrayOf("C","Db","D","Eb","E","F","Gb","G","Ab","A","Bb","B")
+    val flatAliases = mapOf("C#" to 1, "D#" to 3, "F#" to 6, "G#" to 8, "A#" to 10)
+    val rootMatch = Regex("^([A-G](?:#|b)?)(.*)$").find(chord) ?: return chord
+    val root = rootMatch.groupValues[1]
+    val suffix = rootMatch.groupValues[2]
+    val index = names.indexOf(root).takeIf { it >= 0 } ?: flatAliases[root] ?: return chord
+    return names[(index + semitones + 120) % 12] + suffix
+}
+
+private fun transposeKey(key: String, semitones: Int): String {
+    val parts = key.split(" ", limit = 2)
+    if (parts.size != 2) return key
+    return transposeChord(parts[0], semitones) + " " + parts[1]
 }
 
 private data class ChordPoint(val name: String, val seconds: Double)
