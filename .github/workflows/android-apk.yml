@@ -27,14 +27,25 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      # GitHub-hosted Ubuntu images already contain Android command-line tools.
-      # Avoid setup-android's legacy "tools" package install, which is no longer available.
+      - name: Locate Android SDK manager
+        id: sdk
+        shell: bash
+        run: |
+          SDKMANAGER="$(find "$ANDROID_HOME" -type f -name sdkmanager -print -quit 2>/dev/null || true)"
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager was not found under $ANDROID_HOME"
+            find "$ANDROID_HOME" -maxdepth 4 -type d -print || true
+            exit 1
+          fi
+          echo "sdkmanager=$SDKMANAGER" >> "$GITHUB_OUTPUT"
+          echo "Found SDK manager at: $SDKMANAGER"
+
       - name: Accept Android SDK licenses
-        run: yes | "$ANDROID_HOME/cmdline-tools/16.0/bin/sdkmanager" --licenses || true
+        run: yes | "${{ steps.sdk.outputs.sdkmanager }}" --licenses || true
 
       - name: Install Android SDK components
         run: |
-          "$ANDROID_HOME/cmdline-tools/16.0/bin/sdkmanager" \
+          "${{ steps.sdk.outputs.sdkmanager }}" \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
